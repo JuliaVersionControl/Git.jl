@@ -74,6 +74,99 @@ end
     end
 end
 
+@testset "env keyword" begin
+    envdict(cmd) = Dict(String(k) => String(v) for (k, v) in (split(e, '='; limit = 2) for e in cmd.env))
+    sep = JLLWrappers.pathsep
+    LIBPATH_env = JLLWrappers.LIBPATH_env
+    # Directories Git.jl prepends to PATH and the library path
+    bin_dirs = unique(vcat(Git.git_bin_dirs(), Sys.iswindows() ? Git.git_lib_dirs() : String[]))
+    lib_dirs = unique(Git.git_lib_dirs())
+
+    # Default: `ENV` is the base and the environment is always set
+    cmd = git()
+    @test cmd.env !== nothing
+    @test get(envdict(cmd), "HOME", nothing) == get(ENV, "HOME", nothing)
+
+    withenv("CANARY_SECRET" => "x") do
+        @test envdict(git())["CANARY_SECRET"] == "x"
+
+        home = mktempdir()
+        cmd = git(["version"]; env = Dict("HOME" => home))
+        e = envdict(cmd)
+        # Nothing from `ENV` leaks through
+        @test !haskey(e, "CANARY_SECRET")
+        @test e["HOME"] == home
+        allowed = ["HOME", "PATH", LIBPATH_env, "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR",
+                   "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "JLL_DYLD_FALLBACK_LIBRARY_PATH"]
+        @test issubset(keys(e), allowed)
+        # PATH and the library path have only the JLL (and system) directories since `env`
+        # has neither
+        @test split(e["PATH"], sep) == (Sys.iswindows() ? bin_dirs : vcat(bin_dirs, "/usr/bin", "/bin"))
+        Sys.iswindows() || @test split(e[LIBPATH_env], sep) == lib_dirs
+        # The command works (no dyld/ld.so errors)
+        @test startswith(readchomp(cmd), "git version")
+        exec_path = readchomp(git(["--exec-path"]; env = Dict("HOME" => home)))
+        if !Sys.iswindows()
+            @test startswith(exec_path, Git.Git_jll.artifact_dir)
+            @test isfile(joinpath(exec_path, "git-remote-https"))
+        end
+
+        # PATH and the library path from `env` come after the JLL directories
+        e = envdict(git(; env = Dict("PATH" => "/my/bin", LIBPATH_env => "/my/lib")))
+        if Sys.iswindows()
+            @test split(e["PATH"], sep) == vcat(bin_dirs, "/my/lib")
+        else
+            @test split(e["PATH"], sep) == vcat(bin_dirs, "/my/bin")
+            @test split(e[LIBPATH_env], sep) == vcat(lib_dirs, "/my/lib")
+        end
+
+        # adjust_PATH/adjust_LIBPATH = false leave the variables from `env` alone
+        # (On Windows LIBPATH_env is PATH, so there is only one variable to check.)
+        e = envdict(git(; env = Dict("PATH" => "/my/bin", LIBPATH_env => "/my/lib"),
+                          adjust_PATH = false, adjust_LIBPATH = false))
+        if Sys.iswindows()
+            @test e["PATH"] == "/my/lib"
+        else
+            @test e["PATH"] == "/my/bin"
+            @test e[LIBPATH_env] == "/my/lib"
+        end
+        # Only one of them; on Windows both kinds of directories go into PATH
+        e = envdict(git(; env = Dict("PATH" => "/my/bin"), adjust_LIBPATH = false))
+        @test split(e["PATH"], sep) == vcat(unique(Git.git_bin_dirs()), "/my/bin")
+        Sys.iswindows() || @test !haskey(e, LIBPATH_env)
+        e = envdict(git(; env = Dict("PATH" => "/my/bin"), adjust_PATH = false))
+        if Sys.iswindows()
+            @test split(e["PATH"], sep) == vcat(lib_dirs, "/my/bin")
+        else
+            @test e["PATH"] == "/my/bin"
+            @test split(e[LIBPATH_env], sep) == lib_dirs
+        end
+        e = envdict(git(; env = Dict{String,String}(), adjust_PATH = false, adjust_LIBPATH = false))
+        @test !haskey(e, "PATH")
+        @test !haskey(e, LIBPATH_env)
+
+        # The cmd can still be extended with addenv
+        @test envdict(addenv(git(; env = Dict{String,String}()), "FOO" => "bar"))["FOO"] == "bar"
+
+        if !Sys.iswindows()
+            # GIT_SSL_CAINFO/GIT_SSL_CAPATH are read from `env`, not `ENV`
+            withenv("GIT_SSL_CAINFO" => "/env/ca.pem") do
+                e = envdict(git(; env = Dict("GIT_SSL_CAINFO" => "/x")))
+                @test e["GIT_SSL_CAINFO"] == "/x"
+                @test !haskey(e, "GIT_SSL_CAPATH")
+                e = envdict(git(; env = Dict{String,String}()))
+                @test get(e, "GIT_SSL_CAINFO", nothing) != "/env/ca.pem"
+            end
+        end
+
+        # HTTPS with a minimal environment (Windows networking needs SYSTEMROOT)
+        min_env = Dict("HOME" => home, "GIT_TERMINAL_PROMPT" => "0")
+        Sys.iswindows() && (min_env["SYSTEMROOT"] = ENV["SYSTEMROOT"])
+        @test success(git(["ls-remote", "--heads", "https://github.com/JuliaVersionControl/Git.jl"];
+                          env = min_env))
+    end
+end
+
 # This makes sure the work around for the SIP restrictions on macOS
 # (<https://github.com/JuliaVersionControl/Git.jl/issues/40>) works correctly.  While SIP is
 # a macOS-specific issue, it's good to exercise this code path everywhere.
