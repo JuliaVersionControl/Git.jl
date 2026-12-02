@@ -59,6 +59,23 @@ and `readlines` for multiple lines.
 julia> readlines(`$(git()) log`)
 ```
 
+### Controlling the environment
+
+By default the returned command runs with the environment of the Julia process (`ENV`)
+plus the variables the bundled Git needs. Use the `env` keyword argument to start from
+another environment instead, e.g. to avoid passing credentials held by the Julia process
+on to Git:
+
+```julia
+julia> cmd = git(["fetch", "origin"]; env = Dict("HOME" => home, "GIT_TERMINAL_PROMPT" => "0"))
+```
+
+The environment of `cmd` is then exactly `env` plus what the bundled Git needs to run
+(`GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR`, certificate authority roots, and `PATH` and the
+library search path with the JLL directories prepended). Calling `setenv` on the result of
+`git()` drops those variables too, so use `env` (and `addenv` for further variables)
+instead.
+
 ## Acknowledgements
 
 - This work was supported in part by National Institutes of Health grants U54GM115677, R01LM011963, and R25MH116440. The content is solely the responsibility of the authors and does not necessarily represent the official views of the National Institutes of Health.
